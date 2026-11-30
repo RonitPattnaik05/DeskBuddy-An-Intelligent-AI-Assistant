@@ -1,0 +1,8 @@
+{
+  "name": "ei_model",
+  "version": "1.0.0",
+  "build": {
+    "srcDir": ".",
+    "includeDir": "."
+  }
+}
