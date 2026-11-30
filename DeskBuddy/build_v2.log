@@ -1,0 +1,72 @@
+Processing rpipicow (platform: https://github.com/maxgerhardt/platform-raspberrypi.git; board: rpipicow; framework: arduino)
+--------------------------------------------------------------------------------
+Verbose mode can be enabled via `-v, --verbose` option
+CONFIGURATION: https://docs.platformio.org/page/boards/raspberrypi/rpipicow.html
+PLATFORM: Raspberry Pi RP2040 (1.20.0+sha.ff3a3ba) > Pico W
+HARDWARE: RP2040 133MHz, 256KB RAM, 2MB Flash
+DEBUG: Current (blackmagic) External (blackmagic, cmsis-dap, jlink, picoprobe, raspberrypi-swd)
+PACKAGES: 
+ - framework-arduinopico @ 1.60400.0+sha.50815827 
+ - tool-picotool-rp2040-earlephilhower @ 5.160100.260719 (16.1.0) 
+ - tool-pioasm-rp2040-earlephilhower @ 5.160100.260719 (16.1.0) 
+ - toolchain-rp2040-earlephilhower @ 5.160100.260719 (16.1.0)
+Flash size: 2.00MB
+Sketch size: 2.00MB
+Filesystem size: 0.00MB
+PSRAM size: 0.00MB
+Maximium Sketch size: 2093056 EEPROM start: 0x101ff000 Filesystem start: 0x101ff000 Filesystem end: 0x101ff000
+LDF: Library Dependency Finder -> https://bit.ly/configure-pio-ldf
+LDF Modes: Finder ~ chain, Compatibility ~ soft
+Found 82 compatible libraries
+Scanning dependencies...
+Dependency Graph
+|-- TFT_eSPI @ 2.5.34
+|-- ArduinoJson @ 7.4.3
+|-- WiFi @ 1.0.0
+|-- I2S @ 2.0
+|-- ei_model @ 1.0.0
+Building in release mode
+Compiling .pio/build/rpipicow/src/main.cpp.o
+In file included from src/main.cpp:3:
+.pio/libdeps/rpipicow/TFT_eSPI/TFT_eSPI.h:973:8: warning: #warning >>>>------>> TOUCH_CS pin not defined, TFT_eSPI touch functions will not be available! [-Wcpp]
+  973 |       #warning >>>>------>> TOUCH_CS pin not defined, TFT_eSPI touch functions will not be available!
+      |        ^~~~~~~
+.pio/libdeps/rpipicow/TFT_eSPI/TFT_eSPI.h:364:1: warning: anonymous non-C-compatible type given name for linkage purposes by 'typedef' declaration [-Wnon-c-typedef-for-linkage]
+  364 | {
+      | ^
+      | setup_t
+.pio/libdeps/rpipicow/TFT_eSPI/TFT_eSPI.h:365:9: note: type is not C-compatible because 'setup_t::version' has default member initializer
+  365 | String  version = TFT_ESPI_VERSION;
+      |         ^~~~~~~
+In file included from lib/ei_model/edge-impulse-sdk/tensorflow/lite/micro/micro_mutable_op_resolver.h:22,
+                 from lib/ei_model/edge-impulse-sdk/tensorflow/lite/micro/all_ops_resolver.h:19,
+                 from lib/ei_model/edge-impulse-sdk/classifier/inferencing_engines/tflite_helper.h:52,
+                 from lib/ei_model/edge-impulse-sdk/classifier/inferencing_engines/tflite_eon.h:44,
+                 from lib/ei_model/edge-impulse-sdk/classifier/ei_run_classifier.h:63,
+                 from src/wake_word.h:8,
+                 from src/main.cpp:9:
+lib/ei_model/edge-impulse-sdk/tensorflow/lite/core/api/flatbuffer_conversions.h: In member function 'T* tflite::BuiltinDataAllocator::AllocatePOD()':
+lib/ei_model/edge-impulse-sdk/tensorflow/lite/core/api/flatbuffer_conversions.h:46:24: warning: 'template<class _Tp> struct std::is_pod' is deprecated: use 'is_standard_layout && is_trivial' instead [-Wdeprecated-declarations]
+   46 |     static_assert(std::is_pod<T>::value, "Builtin data structure must be POD.");
+      |                        ^~~~~~
+In file included from /Users/spass/.platformio/packages/toolchain-rp2040-earlephilhower/arm-none-eabi/include/c++/16.1.0/bits/cpp_type_traits.h:42,
+                 from /Users/spass/.platformio/packages/toolchain-rp2040-earlephilhower/arm-none-eabi/include/c++/16.1.0/cmath:49,
+                 from /Users/spass/.platformio/packages/toolchain-rp2040-earlephilhower/arm-none-eabi/include/c++/16.1.0/math.h:36,
+                 from /Users/spass/.platformio/packages/framework-arduinopico/cores/rp2040/api/../../../ArduinoCore-API/api/ArduinoAPI.h:47,
+                 from /Users/spass/.platformio/packages/framework-arduinopico/cores/rp2040/api/ArduinoAPI.h:2,
+                 from /Users/spass/.platformio/packages/framework-arduinopico/cores/rp2040/Arduino.h:28,
+                 from src/main.cpp:1:
+/Users/spass/.platformio/packages/toolchain-rp2040-earlephilhower/arm-none-eabi/include/c++/16.1.0/type_traits:993:5: note: declared here
+  993 |     is_pod
+      |     ^~~~~~
+Linking .pio/build/rpipicow/firmware.elf
+Generating UF2 image
+picotool uf2 convert -t elf ".pio/build/rpipicow/firmware.elf" ".pio/build/rpipicow/firmware.uf2"
+Retrieving maximum program size .pio/build/rpipicow/firmware.elf
+Checking size .pio/build/rpipicow/firmware.elf
+Advanced Memory Usage is available via "PlatformIO Home > Project Inspect"
+RAM:   [===       ]  30.6% (used 80332 bytes from 262144 bytes)
+Flash: [===       ]  32.4% (used 678048 bytes from 2093056 bytes)
+Building .pio/build/rpipicow/firmware.bin
+Building .pio/build/rpipicow/firmware.bin.signed
+========================= [SUCCESS] Took 5.46 seconds =========================
