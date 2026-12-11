@@ -1,9 +1,10 @@
 #pragma once
 #include <Arduino.h>
 
-#define WIFI_SSID           "ssid maybe idk"
-#define WIFI_PASS           "uk r8"
-#define GROQ_API_KEY        "ur_key here"
+#define WIFI_SSID           "YOUR_WIFI_SSID"
+#define WIFI_PASS           "YOUR_WIFI_PASSWORD"
+#define GROQ_API_KEY        "gsk_PASTE_YOUR_GROQ_KEY_HERE"
+
 
 #define GROQ_STT_MODEL      "whisper-large-v3-turbo"
 #define GROQ_CHAT_MODEL     "openai/gpt-oss-120b"
@@ -14,18 +15,18 @@
 #define ESP32_HOST          "192.168.1.150"
 #define ESP32_PORT          80
 
-#define LOC_NAME            "default_loc_name"
-#define LOC_LAT             ""
-#define LOC_LON             ""
-#define TZ_POSIX            ""
+#define LOC_NAME            "Jagamohan Nagar, Bhubaneswar, Odisha, India"
+#define LOC_LAT             "20.2512"
+#define LOC_LON             "85.7966"
+#define TZ_POSIX            "IST-5:30"
 
 #define USE_EDGE_IMPULSE    1
 #define EI_WAKE_LABEL       "buddy"
-#define EI_HINT_MIN         0.80f   // >= 80%: orange glow + ripple repeat helper
+#define EI_HINT_MIN         0.80f   // >= 80%: wakes immediately when EI_REPEAT_HITS_WAKE == 1
 #define EI_CONFIDENCE_MIN   0.85f   // >= 85%: instant wake -> luminous orange glow
-#define EI_REPEAT_HITS_WAKE 2       // 2x >= 80% within 5s also wakes
+#define EI_REPEAT_HITS_WAKE 1       // 1x >= 80% wakes immediately
 #define EI_REPEAT_WINDOW_MS 5000UL
-#define WAKE_RMS_GATE       150.0f
+#define WAKE_RMS_GATE       120.0f
 #define TOUCH_HOLD_MS       1000UL  // Hold > 1s: abort anything & start listening immediately
 
 #define PIN_MIC_SCK         10
@@ -47,12 +48,13 @@
 #define REC_SAMPLE_RATE     8000
 #define EI_SAMPLE_RATE      16000
 #define TTS_SAMPLE_RATE     24000
-#define REC_MAX_SECONDS     10
-#define REC_MAX_SAMPLES     (REC_SAMPLE_RATE * REC_MAX_SECONDS) // 80 KB u-law (10.0s)
+#define REC_MAX_SECONDS     5
+#define REC_MAX_SAMPLES     (REC_SAMPLE_RATE * REC_MAX_SECONDS) // 40 KB u-law (5.0s)
 
-// Paired with hardware MAX98357A GAIN->VIN (6 dB): keeps VBUS current well inside USB limits
-#define SPK_VOL_MUL_Q8      158     // ~62% digital scale (158/256)
-#define SPK_PEAK_CLAMP      22000   // Hard ceiling prevents clipping & VBUS brownout
+// Tuned for a 3W 4-ohm speaker (soft-clipping +6.8 dB loudness maximizer in audio_io.h)
+#define SPK_GAIN_Q8         560     // ~2.19x (+6.8 dB) speech boost before soft limiter
+#define SPK_SOFT_KNEE       22000   // Linear below 22000, smooth compression above
+#define SPK_PEAK_CLAMP      31500   // Max clean int16 ceiling (zero digital clipping)
 
 enum Emotion : uint8_t {
   EMO_CALM = 0,

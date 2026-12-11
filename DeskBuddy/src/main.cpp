@@ -213,6 +213,7 @@ void runAssistantPipeline(float wakeScore, bool fromTouch = false) {
     // 1. Glowing orange wake animation + gentle VBUS-safe chime
     ScreensUI::playWakeOrangeGlow(tft, wakeScore, fromTouch);
     AudioIO::playTone(880, 160, 0.28f);
+    delay(130); // Let chime echo fade before mic noise-floor calibration
 
     if (fromTouch || digitalRead(PIN_TOUCH) == HIGH) {
       waitTouchRelease();
@@ -223,7 +224,9 @@ void runAssistantPipeline(float wakeScore, bool fromTouch = false) {
     firstTapPending = false;
     FaceEngine::init(tft);
     FaceEngine::setEmotion(EMO_LISTENING, true);
-    ScreensUI::drawFaceScreenChrome(tft, "Listening", "Speak now (up to 10s)...", true);
+    char listenPrompt[32];
+    snprintf(listenPrompt, sizeof(listenPrompt), "Speak now (up to %ds)...", REC_MAX_SECONDS);
+    ScreensUI::drawFaceScreenChrome(tft, "Listening", listenPrompt, true);
     FaceEngine::update(tft, 0.016f);
 
     size_t samples = AudioIO::recordUntilDoneOr10s(

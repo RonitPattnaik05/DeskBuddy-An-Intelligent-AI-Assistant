@@ -87,7 +87,9 @@ static HttpRespInfo readHttpHeaders(WiFiClient& c, uint32_t timeoutMs = 25000, A
 class HttpBodyStream : public Stream {
 public:
   HttpBodyStream(WiFiClient& c, bool chunked, AbortFn shouldAbort = nullptr)
-    : _c(c), _chunked(chunked), _shouldAbort(shouldAbort) {}
+    : _c(c), _chunked(chunked), _shouldAbort(shouldAbort), _lastDataMs(millis()) {}
+
+  bool isEof() const { return _eof; }
 
   int available() override {
     if (_hasPeek) return 1;
@@ -106,55 +108,110 @@ public:
   }
 
   int read() override {
-    if (_shouldAbort && _shouldAbort()) { _eof = true; return -1; }
-    if (_hasPeek) { _hasPeek = false; return _peekByte; }
-    if (_eof) return -1;
-    if (!_chunked) {
-      int b = rawRead();
-      if (b < 0) _eof = true;
-      return b;
+    uint8_t b = 0;
+    uint32_t t0 = millis();
+    while (!_eof && (millis() - t0 < 12000UL)) {
+      if (_shouldAbort && _shouldAbort()) { _eof = true; return -1; }
+      if (readSome(&b, 1, true) == 1) return (int)b;
+      if (_eof) return -1;
     }
-    if (_chunkLeft == 0 && !nextChunk()) return -1;
-    int b = rawRead();
-    if (b < 0) { _eof = true; return -1; }
-    _chunkLeft--;
-    return b;
+    return -1;
   }
 
-  // Non-virtual fast burst read (no override keyword for ArduinoCore-API compatibility)
+  // Non-virtual blocking readBytes for ArduinoJson & WAV header parsing
   size_t readBytes(char* buf, size_t len) {
     size_t got = 0;
-    while (got < len) {
+    while (got < len && !_eof) {
       if (_shouldAbort && _shouldAbort()) { _eof = true; break; }
-      if (_hasPeek) { buf[got++] = (char)_peekByte; _hasPeek = false; continue; }
-      if (_eof) break;
+      size_t n = readSome((uint8_t*)(buf + got), len - got, true);
+      got += n;
+    }
+    return got;
+  }
+
+  // Non-blocking / bounded-wait burst reader so TLS never starves I2S DMA
+  size_t readSome(uint8_t* dst, size_t maxLen, bool allowWait) {
+    if (_eof || maxLen == 0) return 0;
+    if (_shouldAbort && _shouldAbort()) { _eof = true; return 0; }
+
+    size_t got = 0;
+    if (_hasPeek) {
+      dst[got++] = _peekByte;
+      _hasPeek = false;
+      if (got >= maxLen) return got;
+    }
+
+    uint32_t waitStart = millis();
+    while (got < maxLen && !_eof) {
+      if (_shouldAbort && _shouldAbort()) { _eof = true; break; }
 
       if (!_chunked) {
         int avail = _c.available();
         if (avail > 0) {
           size_t take = (size_t)avail;
-          if (take > len - got) take = len - got;
-          int r = _c.read((uint8_t*)(buf + got), take);
-          if (r > 0) { got += (size_t)r; continue; }
+          if (take > maxLen - got) take = maxLen - got;
+          int r = _c.read(dst + got, take);
+          if (r > 0) {
+            got += (size_t)r;
+            _lastDataMs = millis();
+            continue;
+          }
         }
-        int b = rawRead();
-        if (b < 0) { _eof = true; break; }
-        buf[got++] = (char)b;
+        if (!_c.connected()) { _eof = true; break; }
       } else {
-        if (_chunkLeft == 0 && !nextChunk()) break;
-        int avail = _c.available();
-        if (avail > 0) {
-          size_t take = (size_t)avail;
-          if (take > len - got) take = len - got;
-          if (take > _chunkLeft) take = _chunkLeft;
-          int r = _c.read((uint8_t*)(buf + got), take);
-          if (r > 0) { got += (size_t)r; _chunkLeft -= (size_t)r; continue; }
+        // Stateful non-blocking chunk header parser (never loses split hex lines)
+        if (_chunkLeft == 0) {
+          bool parsed = false;
+          while (_c.available() > 0) {
+            int b = _c.read();
+            if (b < 0) break;
+            _lastDataMs = millis();
+            if (b == '\r') continue;
+            if (b == '\n') {
+              if (_chunkLineIdx == 0) continue; // Skip trailing CRLF from prior chunk
+              _chunkLine[_chunkLineIdx] = '\0';
+              _chunkLeft = (size_t)strtoul(_chunkLine, nullptr, 16);
+              _chunkLineIdx = 0;
+              if (_chunkLeft == 0) _eof = true;
+              parsed = true;
+              break;
+            }
+            if (_chunkLineIdx < sizeof(_chunkLine) - 1) {
+              _chunkLine[_chunkLineIdx++] = (char)b;
+            }
+          }
+          if (_eof) break;
+          if (parsed && _chunkLeft > 0) continue;
+          if (_chunkLeft == 0) {
+            if (!_c.connected() && _c.available() == 0) { _eof = true; break; }
+          }
         }
-        int b = rawRead();
-        if (b < 0) { _eof = true; break; }
-        buf[got++] = (char)b;
-        _chunkLeft--;
+
+        if (_chunkLeft > 0) {
+          int avail = _c.available();
+          if (avail > 0) {
+            size_t take = (size_t)avail;
+            if (take > maxLen - got) take = maxLen - got;
+            if (take > _chunkLeft)   take = _chunkLeft;
+            int r = _c.read(dst + got, take);
+            if (r > 0) {
+              got += (size_t)r;
+              _chunkLeft -= (size_t)r;
+              _lastDataMs = millis();
+              continue;
+            }
+          }
+          if (!_c.connected() && _c.available() == 0) { _eof = true; break; }
+        }
       }
+
+      if (got > 0 || !allowWait) break;
+      if (millis() - waitStart >= 25UL) {
+        if (millis() - _lastDataMs >= 9000UL) _eof = true;
+        break;
+      }
+      delay(1);
+      yield();
     }
     return got;
   }
@@ -163,48 +220,15 @@ public:
 
 private:
   WiFiClient& _c;
-  bool     _chunked     = false;
-  AbortFn  _shouldAbort = nullptr;
-  bool     _eof         = false;
-  bool     _seenChunk   = false;
-  bool     _hasPeek     = false;
-  uint8_t  _peekByte    = 0;
-  size_t   _chunkLeft   = 0;
-
-  int rawRead(uint32_t timeoutMs = 12000) {
-    uint32_t t0 = millis();
-    while (millis() - t0 < timeoutMs) {
-      if (_shouldAbort && _shouldAbort()) return -1;
-      if (_c.available()) return _c.read();
-      if (!_c.connected()) return -1;
-      delay(2);
-      yield();
-    }
-    return -1;
-  }
-
-  bool nextChunk() {
-    if (_seenChunk) {
-      int b = rawRead();
-      if (b == '\r') rawRead();
-    }
-    char line[24];
-    size_t idx = 0;
-    while (true) {
-      int b = rawRead();
-      if (b < 0) { _eof = true; return false; }
-      if (b == '\n') {
-        if (idx == 0) continue;
-        break;
-      }
-      if (b != '\r' && idx < sizeof(line) - 1) line[idx++] = (char)b;
-    }
-    line[idx] = '\0';
-    _chunkLeft = (size_t)strtoul(line, nullptr, 16);
-    _seenChunk = true;
-    if (_chunkLeft == 0) { _eof = true; return false; }
-    return true;
-  }
+  bool     _chunked      = false;
+  AbortFn  _shouldAbort  = nullptr;
+  bool     _eof          = false;
+  bool     _hasPeek      = false;
+  uint8_t  _peekByte     = 0;
+  size_t   _chunkLeft    = 0;
+  char     _chunkLine[24] = {0};
+  uint8_t  _chunkLineIdx = 0;
+  uint32_t _lastDataMs   = 0;
 };
 
 static void sanitizeEnglishText(const char* in, char* out, size_t outLen) {
@@ -366,7 +390,7 @@ bool fetchWeather(WeatherData& w) {
   return true;
 }
 
-// ===================== 2. GROQ STT (STRICTLY ENGLISH: language=en) =====================
+// ===================== 2. GROQ STT (ENGLISH + AUTO-GAIN + HALLUCINATION GUARD) =====================
 bool transcribeUlaw(const uint8_t* ulawBuf, size_t numSamples, char* outText, size_t outLen,
                     char* errMsg, size_t errLen, AbortFn shouldAbort = nullptr) {
   outText[0] = '\0';
@@ -376,6 +400,25 @@ bool transcribeUlaw(const uint8_t* ulawBuf, size_t numSamples, char* outText, si
   }
   if (!ulawBuf || numSamples == 0 || WiFi.status() != WL_CONNECTED) {
     strlcpy(errMsg, "No audio/Wi-Fi", errLen);
+    return false;
+  }
+
+  int32_t  peakAbs = 0;
+  uint64_t sumSq   = 0;
+  for (size_t i = 0; i < numSamples; i++) {
+    int32_t s = AudioIO::ulawToLinear(ulawBuf[i]);
+    int32_t a = (s < 0) ? -s : s;
+    if (a > peakAbs) peakAbs = a;
+    sumSq += (uint64_t)(s * s);
+  }
+  float rawRms = sqrtf((float)sumSq / (float)numSamples);
+  float normGain = (peakAbs > 0) ? (24000.0f / (float)peakAbs) : 1.0f;
+  if (normGain < 1.0f) normGain = 1.0f;
+  if (normGain > 8.0f) normGain = 8.0f;
+  Serial.printf("[STT] Clip peak=%ld rms=%d normGain=%d.%dx\n",
+                (long)peakAbs, (int)rawRms, (int)normGain, (int)(normGain * 10.0f) % 10);
+  if (peakAbs < 220) {
+    strlcpy(errMsg, "Mic too quiet", errLen);
     return false;
   }
 
@@ -391,12 +434,14 @@ bool transcribeUlaw(const uint8_t* ulawBuf, size_t numSamples, char* outText, si
 
   const char* boundary = "----DeskBuddyGroqBoundary9X4K2";
   String head;
-  head.reserve(380);
+  head.reserve(440);
   head += "--"; head += boundary; head += "\r\n";
   head += "Content-Disposition: form-data; name=\"model\"\r\n\r\n";
   head += GROQ_STT_MODEL; head += "\r\n";
   head += "--"; head += boundary; head += "\r\n";
   head += "Content-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n";
+  head += "--"; head += boundary; head += "\r\n";
+  head += "Content-Disposition: form-data; name=\"temperature\"\r\n\r\n0\r\n";
   head += "--"; head += boundary; head += "\r\n";
   head += "Content-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n";
   head += "--"; head += boundary; head += "\r\n";
@@ -431,7 +476,10 @@ bool transcribeUlaw(const uint8_t* ulawBuf, size_t numSamples, char* outText, si
     if (shouldAbort && shouldAbort()) { client.stop(); return false; }
     size_t n = (numSamples - pos > 256) ? 256 : (numSamples - pos);
     for (size_t i = 0; i < n; i++) {
-      pcmChunk[i] = AudioIO::ulawToLinear(ulawBuf[pos + i]);
+      int32_t v = (int32_t)roundf((float)AudioIO::ulawToLinear(ulawBuf[pos + i]) * normGain);
+      if (v >  32767) v =  32767;
+      if (v < -32768) v = -32768;
+      pcmChunk[i] = (int16_t)v;
     }
     client.write((const uint8_t*)pcmChunk, n * 2);
     pos += n;
@@ -464,6 +512,26 @@ bool transcribeUlaw(const uint8_t* ulawBuf, size_t numSamples, char* outText, si
   const char* txt = doc["text"] | "";
   sanitizeEnglishText(txt, outText, outLen);
   Serial.printf("[STT] Transcript (en): \"%s\"\n", outText);
+
+  auto eqNoCase = [](const char* a, const char* b) -> bool {
+    while (*a && *b) {
+      char ca = (*a >= 'A' && *a <= 'Z') ? (*a + 32) : *a;
+      char cb = (*b >= 'A' && *b <= 'Z') ? (*b + 32) : *b;
+      if (ca != cb) return false;
+      a++; b++;
+    }
+    return (*a == '\0' && *b == '\0');
+  };
+
+  if (rawRms < 280.0f && (eqNoCase(outText, "thank you.") || eqNoCase(outText, "thank you") ||
+                          eqNoCase(outText, "thanks for watching.") || eqNoCase(outText, "thanks for watching") ||
+                          eqNoCase(outText, "you") || eqNoCase(outText, "bye."))) {
+    Serial.printf("[STT] Ignored quiet Whisper hallucination: \"%s\"\n", outText);
+    outText[0] = '\0';
+    strlcpy(errMsg, "Speak closer to mic", errLen);
+    return false;
+  }
+
   if (outText[0] == '\0') {
     strlcpy(errMsg, "No speech heard", errLen);
     return false;
@@ -471,7 +539,7 @@ bool transcribeUlaw(const uint8_t* ulawBuf, size_t numSamples, char* outText, si
   return true;
 }
 
-// ===================== 3. GROQ GPT-OSS-120B (AGENT + HUMAN SHORT + JAGAMOHAN NAGAR + TEAM SPASS) =====================
+// ===================== 3. GROQ GPT-OSS-120B (SHORT ENGLISH + JAGAMOHAN NAGAR + TEAM SPASS) =====================
 static String buildSystemPrompt(const char* isoTime) {
   String p;
   p.reserve(980);
@@ -609,7 +677,7 @@ DeskBuddyReply askGroqWithText(const char* transcript, const char* isoTime, Abor
   return out;
 }
 
-// ===================== 4. STREAMING GROQ ORPHEUS WAV TTS (VBUS-SAFE LIMITED + LIVE ANIM) =====================
+// ===================== 4. ULTRA-SMOOTH PRE-BUFFERED ORPHEUS WAV TTS =====================
 static bool readExact(HttpBodyStream& s, uint8_t* buf, size_t n) {
   return s.readBytes((char*)buf, n) == n;
 }
@@ -697,72 +765,159 @@ static bool speakOneChunkOrpheus(const char* chunk, char* errOut, size_t errLen,
     return false;
   }
   if (sampleRate < 8000 || sampleRate > 48000) sampleRate = TTS_SAMPLE_RATE;
-  Serial.printf("[TTS] Streaming WAV: %lu Hz, %u ch\n", (unsigned long)sampleRate, (unsigned)numCh);
 
-  if (!AudioIO::startSpeaker(sampleRate)) {
-    strlcpy(errOut, "I2S speaker init fail", errLen);
+  // Decimate 48 kHz -> 24 kHz to double DMA & jitter-ring duration on RP2040
+  bool     decimate2x = (sampleRate == 48000);
+  uint32_t playRate   = decimate2x ? 24000 : sampleRate;
+
+  // Transient heap jitter ring buffer (40 KB -> 24 KB -> 12 KB graceful fallback)
+  size_t   ringCap = 20480; // 20,480 int16 samples = 40 KB (~853 ms @ 24 kHz)
+  int16_t* pcmRing = (int16_t*)malloc(ringCap * sizeof(int16_t));
+  if (!pcmRing) { ringCap = 12288; pcmRing = (int16_t*)malloc(ringCap * sizeof(int16_t)); }
+  if (!pcmRing) { ringCap = 6144;  pcmRing = (int16_t*)malloc(ringCap * sizeof(int16_t)); }
+  if (!pcmRing) {
+    strlcpy(errOut, "TTS ring OOM", errLen);
     client.stop();
     return false;
   }
+
+  Serial.printf("[TTS] WAV %luHz->%luHz %uch | ring=%uB free=%lu\n",
+                (unsigned long)sampleRate, (unsigned long)playRate, (unsigned)numCh,
+                (unsigned)(ringCap * 2), (unsigned long)rp2040.getFreeHeap());
+
+  size_t   ringHead   = 0;
+  size_t   ringTail   = 0;
+  size_t   ringCount  = 0;
 
   uint8_t  netBuf[512];
   uint8_t  carryByte  = 0;
   bool     hasCarry   = false;
   int16_t  leftSamp   = 0;
   bool     hasLeft    = false;
-  uint32_t bytePos    = 0;
-  uint32_t sampleCnt  = 0;
-  uint64_t rmsAcc     = 0;
-  uint32_t lastAnimMs = millis();
-  uint32_t animStep   = sampleRate / 16; // ~16 FPS smooth sync with zero audio stutter
+  int16_t  decPrev    = 0;
+  bool     hasDecPrev = false;
+  uint32_t totalOut   = 0;
 
-  auto pushByte = [&](uint8_t b) {
-    if (!hasCarry) { carryByte = b; hasCarry = true; return; }
-    int16_t samp = (int16_t)((uint16_t)carryByte | ((uint16_t)b << 8));
-    hasCarry = false;
-    bytePos += 2;
+  const size_t bytesPerOutSamp = (size_t)2 * (numCh == 2 ? 2 : 1) * (decimate2x ? 2 : 1);
 
-    if (numCh == 1) {
-      int16_t safe = AudioIO::applySafeLimit(samp);
-      AudioIO::i2sOut.write16(safe, safe);
-      rmsAcc += (int32_t)samp * (int32_t)samp; // Full-range RMS drives lively mouth
-      sampleCnt++;
-    } else {
-      if (!hasLeft) { leftSamp = samp; hasLeft = true; return; }
-      AudioIO::i2sOut.write16(AudioIO::applySafeLimit(leftSamp), AudioIO::applySafeLimit(samp));
-      hasLeft = false;
-      rmsAcc += (int32_t)leftSamp * (int32_t)leftSamp;
-      sampleCnt++;
+  auto pushMonoSample = [&](int16_t mono) {
+    if (decimate2x) {
+      if (!hasDecPrev) { decPrev = mono; hasDecPrev = true; return; }
+      mono = (int16_t)(((int32_t)decPrev + (int32_t)mono) >> 1);
+      hasDecPrev = false;
     }
-
-    if (bytePos >= 4096 && sampleCnt >= animStep) {
-      float rawRms = sqrtf((float)rmsAcc / sampleCnt);
-      float norm   = fminf(1.0f, rawRms / 4200.0f);
-      float shaped = (norm > 0.04f) ? powf(norm, 0.72f) : 0.0f;
-      uint32_t now = millis();
-      float dt = fminf(0.065f, (now - lastAnimMs) * 0.001f);
-      lastAnimMs = now;
-      if (onSpeakTick) onSpeakTick(shaped, dt);
-      sampleCnt = 0; rmsAcc = 0;
-      yield();
+    if (ringCount < ringCap) {
+      pcmRing[ringHead] = mono;
+      if (++ringHead >= ringCap) ringHead = 0;
+      ringCount++;
     }
   };
 
-  while (true) {
+  auto pullNetToRing = [&](bool allowWait) {
+    if (body.isEof()) return;
+    size_t freeSlots = ringCap - ringCount;
+    if (freeSlots < 16) return;
+    size_t maxBytes = freeSlots * bytesPerOutSamp;
+    if (maxBytes > sizeof(netBuf)) maxBytes = sizeof(netBuf);
+
+    size_t got = body.readSome(netBuf, maxBytes, allowWait);
+    for (size_t i = 0; i < got; i++) {
+      uint8_t b = netBuf[i];
+      if (!hasCarry) { carryByte = b; hasCarry = true; continue; }
+      int16_t samp = (int16_t)((uint16_t)carryByte | ((uint16_t)b << 8));
+      hasCarry = false;
+
+      if (numCh == 1) {
+        pushMonoSample(samp);
+      } else {
+        if (!hasLeft) { leftSamp = samp; hasLeft = true; continue; }
+        int16_t mix = (int16_t)(((int32_t)leftSamp + (int32_t)samp) >> 1);
+        hasLeft = false;
+        pushMonoSample(mix);
+      }
+    }
+  };
+
+  // Phase 1: Pre-buffer ~680 ms (or entire clip if shorter) BEFORE starting I2S
+  size_t prebufTarget = (ringCap * 4) / 5; // 16,384 samples = 682 ms @ 24 kHz
+  while (!body.isEof() && ringCount < prebufTarget) {
     if (shouldAbort && shouldAbort()) break;
-    size_t got = body.readBytes((char*)netBuf, sizeof(netBuf));
-    if (got == 0) break;
-    for (size_t i = 0; i < got; i++) pushByte(netBuf[i]);
+    pullNetToRing(true);
+  }
+
+  if ((shouldAbort && shouldAbort()) || ringCount == 0) {
+    free(pcmRing);
+    client.stop();
+    if (!(shouldAbort && shouldAbort())) strlcpy(errOut, "TTS empty audio", errLen);
+    return false;
+  }
+
+  // Phase 2: Start 28 KB I2S DMA (14x512) and stream smoothly without underruns
+  if (!AudioIO::startSpeaker(playRate, 14)) {
+    free(pcmRing);
+    strlcpy(errOut, "I2S speaker init fail", errLen);
+    client.stop();
+    return false;
+  }
+
+  const uint32_t FADE_SAMPLES = 192; // 8 ms smooth fade-in / fade-out
+  uint32_t animStep   = playRate / 14; // ~14 FPS face & wave sync
+  uint32_t sampleCnt  = 0;
+  uint64_t rmsAcc     = 0;
+  uint32_t lastAnimMs = millis();
+
+  while (ringCount > 0 || !body.isEof()) {
+    if (shouldAbort && shouldAbort()) break;
+
+    // A) Priority 1: Always top up hardware I2S DMA non-blockingly first
+    while (ringCount > 0 && AudioIO::i2sOut.availableForWrite() >= 4) {
+      int16_t raw = pcmRing[ringTail];
+      if (++ringTail >= ringCap) ringTail = 0;
+      ringCount--;
+
+      int16_t out = AudioIO::maximizeAndSoftLimit(raw);
+      if (totalOut < FADE_SAMPLES) {
+        out = (int16_t)(((int32_t)out * (int32_t)totalOut) / (int32_t)FADE_SAMPLES);
+      } else if (body.isEof() && ringCount < FADE_SAMPLES) {
+        out = (int16_t)(((int32_t)out * (int32_t)ringCount) / (int32_t)FADE_SAMPLES);
+      }
+
+      AudioIO::i2sOut.write16(out, out);
+      totalOut++;
+      rmsAcc += (int32_t)raw * (int32_t)raw;
+      sampleCnt++;
+    }
+
+    // B) Priority 2: Pull ready network bytes; only do a bounded 25ms wait when DMA is well-filled
+    if (!body.isEof()) {
+      bool dmaHealthy = (AudioIO::i2sOut.availableForWrite() < 12000);
+      bool needFill   = (ringCount < (ringCap * 3) / 4);
+      pullNetToRing(dmaHealthy && needFill);
+    }
+
+    // C) Priority 3: Smooth TFT face + orange wave ONLY when DMA has >200ms cushion
+    if (sampleCnt >= animStep && (AudioIO::i2sOut.availableForWrite() < 8192 || body.isEof())) {
+      float rawRms = sqrtf((float)rmsAcc / (float)sampleCnt);
+      float norm   = fminf(1.0f, rawRms / 3800.0f);
+      float shaped = (norm > 0.04f) ? powf(norm, 0.72f) : 0.0f;
+      uint32_t now = millis();
+      float dt = fminf(0.08f, (now - lastAnimMs) * 0.001f);
+      lastAnimMs = now;
+      if (onSpeakTick) onSpeakTick(shaped, dt);
+      sampleCnt = 0;
+      rmsAcc = 0;
+    }
+
     yield();
   }
 
+  free(pcmRing);
   if (onSpeakTick) onSpeakTick(0.0f, 0.03f);
   if (shouldAbort && shouldAbort()) AudioIO::stopSpeaker();
   else                              AudioIO::drainAndStopSpeaker();
   client.stop();
-  Serial.printf("[TTS] Chunk done (%lu bytes)\n", (unsigned long)bytePos);
-  if (bytePos == 0) { strlcpy(errOut, "TTS empty audio", errLen); return false; }
-  return true;
+  Serial.printf("[TTS] Smooth chunk done (%lu samples)\n", (unsigned long)totalOut);
+  return (totalOut > 0);
 }
 
 bool speakWithGroqTTS(const char* text, char* errOut, size_t errLen,
