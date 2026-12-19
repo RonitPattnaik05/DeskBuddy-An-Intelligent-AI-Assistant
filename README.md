@@ -68,7 +68,11 @@ Everything fits in 256 KB SRAM by **time-multiplexing the heap**. Heavy buffers 
   * *Fix:* Kept wake-word running across all 3 screens via a continuous 16 ms (256-sample) circular ring buffer with RMS onset gating (`WAKE_RMS_GATE = 120.0f`, classifying ~450 ms after speech onset). `>= 80%` wakes immediately (`EI_REPEAT_HITS_WAKE = 1`), with an optional repeat-ripple helper if raised to `2`.
 * **Rejected speech & Whisper `"Thank you."` hallucinations:** INMP441 output shifted by `>> 14` was too quiet at desk distance (~-55 dBFS), startup DC transients + wake-chime echo inflated the VAD noise floor, and quiet clips made Whisper hallucinate `"Thank you."` or drift out of English.
   * *Fix:* Raised mic gain (`>> 13` wake, `>> 12` recording), pre-converged the DC blocker and locked the active L/R channel during warmup, added a 130 ms post-chime echo delay, retained calibration chunks so the first word isn't clipped, normalized clips up to `-2.7 dBFS` during upload, locked `language=en` + `temperature=0`, and filtered low-RMS hallucinations.
+  * 
+#### Cloud API & Billing Constraints
 
+* **API rejections across providers (`400`, `402`) and TTS limits:** Gemini failed on a missing JSON bracket and paid-only `google_search` / `$0` prepay billing locks (`HTTP 402`); Mistral returned `HTTP 402` (`2314`) without an activated workspace subscription; Groq's Orpheus TTS required one-time console terms acceptance (`HTTP 400`) and enforces a 200-character per-request limit.
+  * *Fix:* Standardized on Groq's free no-card stack (`whisper-large-v3-turbo` → `openai/gpt-oss-120b` with `browser_search` + automatic fallback → `canopylabs/orpheus-v1-english` WAV). Added sentence-aware `<= 195`-char chunking, dynamic WAV `fmt`/`data` header parsing, ASCII sanitization, and exact HTTP error reporting on the TFT header.
 #### Display & Firmware Toolchain
 
 * **Blueish display tint (orange rendered as cyan):** The `GMT020-03-SD` ST7789 panel uses BGR subpixel order, swapping red and blue channels.
@@ -78,7 +82,4 @@ Everything fits in 256 KB SRAM by **time-multiplexing the heap**. Heavy buffers 
 * **Compiler errors on `arduino-pico` / GCC 16:** `Stream::readBytes()` is non-virtual in `ArduinoCore-API` (failing `override`), and Edge Impulse headers missed explicit `<cstdint>` includes under GCC 16.
   * *Fix:* Dropped `override` on `HttpBodyStream::readBytes` and force-included `include/ei_gcc16_fix.h`.
 
-#### Cloud API & Billing Constraints
 
-* **API rejections across providers (`400`, `402`) and TTS limits:** Gemini failed on a missing JSON bracket and paid-only `google_search` / `$0` prepay billing locks (`HTTP 402`); Mistral returned `HTTP 402` (`2314`) without an activated workspace subscription; Groq's Orpheus TTS required one-time console terms acceptance (`HTTP 400`) and enforces a 200-character per-request limit.
-  * *Fix:* Standardized on Groq's free no-card stack (`whisper-large-v3-turbo` → `openai/gpt-oss-120b` with `browser_search` + automatic fallback → `canopylabs/orpheus-v1-english` WAV). Added sentence-aware `<= 195`-char chunking, dynamic WAV `fmt`/`data` header parsing, ASCII sanitization, and exact HTTP error reporting on the TFT header.
